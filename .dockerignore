@@ -1,0 +1,15 @@
+**/__pycache__
+**/*.pyc
+**/*.sqlite*
+.git
+.env
+.env.*
+.venv
+node_modules
+src
+tests
+.pytest_cache
+release
+*.tar.gz
+dist/build/mp-weixin
+dist/dev

@@ -1,0 +1,13 @@
+{
+  "pages": [
+    {
+      "path": "pages/home/index",
+      "style": { "navigationStyle": "custom", "enablePullDownRefresh": false }
+    }
+  ],
+  "globalStyle": {
+    "backgroundColor": "#FAF8F3",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "一起吃饭"
+  }
+}

@@ -1,0 +1,14 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8000"
+    environment:
+      DATABASE_PATH: /data/family.sqlite
+      ENABLE_DEMO: "1"
+      TZ: Asia/Shanghai
+    volumes:
+      - family_data:/data
+volumes:
+  family_data:

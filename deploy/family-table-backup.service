@@ -1,0 +1,5 @@
+[Unit]
+Description=Family Table data backup
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/ubuntu/family-table-web/deploy/backup-server.sh
