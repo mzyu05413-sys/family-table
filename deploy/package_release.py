@@ -6,7 +6,7 @@ from pathlib import Path
 root=Path(__file__).resolve().parent.parent
 output=root/'release'/'family-table-web-v3.0.tar.gz'
 output.parent.mkdir(exist_ok=True)
-paths=list((root/'backend').glob('*.py'))+list((root/'deploy').glob('*'))
+paths=list((root/'backend').glob('*.py'))+list((root/'backend').glob('*.json'))+list((root/'deploy').glob('*'))
 paths += [root/'Dockerfile',root/'compose.yaml',root/'.dockerignore',root/'dist'/'build'/'h5']
 with tarfile.open(output,'w:gz',format=tarfile.USTAR_FORMAT) as tar:
     for path in paths:

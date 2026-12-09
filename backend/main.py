@@ -12,7 +12,7 @@ DB=os.environ.get('DATABASE_PATH',str(Path(__file__).with_name('family.sqlite'))
 DATA_DIR=Path(DB).resolve().parent
 UPLOAD_DIR=DATA_DIR/'uploads'
 UPLOAD_DIR.mkdir(parents=True,exist_ok=True)
-app=FastAPI(title='一起吃饭 API',version='1.0.0')
+app=FastAPI(title='一起吃饭 API',version='3.0.0')
 @app.middleware('http')
 async def fresh_entry(request,call_next):
     response=await call_next(request)
@@ -181,6 +181,7 @@ class Dish(BaseModel):
     servings:int=Field(default=2,ge=1,le=50)
     tags:list[str]=Field(default_factory=lambda:['家常菜'],max_length=20)
 class Fridge(Ingredient):
+    quantity:float=Field(ge=0,le=100000)
     category:str='蔬菜'
     storage_type:str='冷藏'
     purchase_date:date|None=None
@@ -345,9 +346,15 @@ def join_gathering(p:Join,u=Depends(user)):
     return save('gatherings',g)
 @app.get('/api/gatherings/{gid}')
 def detail(gid:str,u=Depends(user)):
-    g=gathering(gid,u)
-    with db() as c: votes=[dict(x) for x in c.execute('SELECT * FROM votes WHERE gid=?',(gid,))]
-    result={**g,'responses':meal_responses(gid),'dishes':[get('dishes',i) for i in g['dish_ids']],'people':[public_user(get('users',i)) for i in g['members']],'votes':votes}
+    gathering(gid,u)
+    from .menus import read
+    with db() as c:
+        c.execute('BEGIN')
+        g=read(c,'gatherings',gid)
+        votes=[dict(x) for x in c.execute('SELECT * FROM votes WHERE gid=?',(gid,))]
+        row=c.execute("SELECT body FROM records WHERE kind='shopping' AND id=?",(gid,)).fetchone()
+        revision=json.loads(row['body']).get('revision',0) if row else 0
+    result={**g,'shopping_revision':revision,'responses':meal_responses(gid),'dishes':[get('dishes',i) for i in g['dish_ids']],'people':[public_user(get('users',i)) for i in g['members']],'votes':votes}
     if g.get('menu_snapshot'):
         snapshots={d['id']:d for d in g['menu_snapshot']}
         result['dishes']=[snapshots.get(d['id'],d) for d in result['dishes']]
@@ -394,37 +401,48 @@ def unvote(gid:str,did:str,u=Depends(user)):
         if changed:c.execute('INSERT OR REPLACE INTO meal_responses VALUES(?,?,?)',(gid,u['id'],'pending'))
     return {'ok':True}
 def calculate(g,ids):
-    needs={};stock=defaultdict(float)
-    for x in allof('fridge'):
-        if x['family_id']==g['family_id'] and (not x.get('expire_date') or x['expire_date']>=str(date.today())):stock[(x['name'],x['unit'])]+=x['quantity']
-    for did in ids:
-        for x in get('dishes',did)['ingredients']:
-            k=(x['name'],x['unit'])
-            if k not in needs:needs[k]={**x,'quantity':0}
-            needs[k]['quantity']+=x['quantity']*g.get('servings',2)/get('dishes',did).get('servings',2)
-    return [{**x,'required':x['quantity'],'available':stock[k],'quantity':max(0,round(x['quantity']-stock[k],3))} for k,x in needs.items()]
+    from .menus import calculate as calculate_menu
+    with db() as c:return calculate_menu(c,g,[get('dishes',i) for i in ids])
 class FinalMenu(BaseModel):
     dish_ids:list[str]=Field(min_length=1)
+    servings:int|None=Field(default=None,ge=1,le=100)
+    expected_revision:int|None=Field(default=None,ge=0)
     allergy_confirmed:bool=False
+    changes_confirmed:bool=False
+@app.post('/api/gatherings/{gid}/final-menu/preview')
+def preview_final(gid:str,p:FinalMenu,u=Depends(user)):
+    from .menus import prepare,read
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        original=read(c,'gatherings',gid)
+        g,shopping,changes,same=prepare(c,gid,p,u)
+        old={d['id']:d['name'] for d in original.get('menu_snapshot',[])}
+        new={d['id']:d['name'] for d in g.get('menu_snapshot',[])}
+        return dict(changes=changes,added_dishes=[new[i] for i in new.keys()-old.keys()],
+                    removed_dishes=[old[i] for i in old.keys()-new.keys()],
+                    before_servings=original.get('servings',2),servings=g.get('servings',2),
+                    items=shopping['items'],revision=shopping['revision'] if same else shopping['revision']-1,unchanged=same)
 @app.post('/api/gatherings/{gid}/final-menu')
 def final(gid:str,p:FinalMenu,u=Depends(user)):
-    g=gathering(gid,u,True);fail(all(i in g['dish_ids'] for i in p.dish_ids),'菜单包含无效菜品',400)
-    fail(g['status'] in ('voting','confirmed'),'本次点餐已结束',409)
-    if g['status']=='confirmed':
-        fail(not any(i.get('stocked') for i in get('shopping',gid)['items']),'已有采购食材入库，请保留本次菜单',409)
+    from .menus import prepare,write,read
     from .v2 import conflicts
-    warnings=conflicts([get('dishes',i) for i in p.dish_ids],[get('users',i) for i in g['members']])
-    fail(p.allergy_confirmed or not any(x['severity']=='allergy' for x in warnings),'菜单存在过敏冲突，请再次确认后提交',409)
-    g['final_ids']=list(dict.fromkeys(p.dish_ids));g['status']='confirmed'
-    g['menu_snapshot']=[get('dishes',i) for i in g['final_ids']]
-    # Reconfirm intentionally rebuilds list from current stock and clears completion.
-    items=[dict(**x,id=uid(),complete=False) for x in calculate(g,g['final_ids'])]
-    save('shopping',dict(id=gid,items=items));save('gatherings',g);return {'items':items}
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        g,shopping,changes,same=prepare(c,gid,p,u)
+        if same:return shopping
+        fail(g['status']!='confirmed' or p.changes_confirmed,'请先预览菜单变化并确认保存',409)
+        warnings=conflicts(g['menu_snapshot'],[read(c,'users',i) for i in g['members']])
+        fail(p.allergy_confirmed or not any(x['severity']=='allergy' for x in warnings),'菜单存在过敏冲突，请再次确认后提交',409)
+        g['status']='confirmed'
+        write(c,'shopping',shopping)
+        write(c,'gatherings',g)
+        return shopping
 @app.get('/api/gatherings/{gid}/shopping-list')
 def shopping(gid:str,u=Depends(user)):
-    gathering(gid,u);return get('shopping',gid)
+    gathering(gid,u);s=get('shopping',gid);s.setdefault('revision',0);return s
 class Complete(BaseModel):
     complete:bool
+    expected_revision:int|None=Field(default=None,ge=0)
 @app.put('/api/gatherings/{gid}/shopping-list/{iid}')
 def complete(gid:str,iid:str,p:Complete,u=Depends(user)):
     g=gathering(gid,u);fail(u.get('family_id')==g['family_id'],'仅家庭成员可修改采购清单')
@@ -432,9 +450,15 @@ def complete(gid:str,iid:str,p:Complete,u=Depends(user)):
         c.execute('BEGIN IMMEDIATE')
         g=json.loads(c.execute("SELECT body FROM records WHERE kind='gatherings' AND id=?",(gid,)).fetchone()['body'])
         r=c.execute("SELECT body FROM records WHERE kind='shopping' AND id=?",(gid,)).fetchone();fail(r is not None,'清单不存在',404)
-        s=json.loads(r['body']);item=next((x for x in s['items'] if x['id']==iid),None);fail(item is not None,'条目不存在',404)
+        s=json.loads(r['body'])
+        from .menus import check_revision
+        check_revision(s,p.expected_revision)
+        item=next((x for x in s['items'] if x['id']==iid),None);fail(item is not None,'条目不存在',404)
         fail(g['status']=='confirmed' and not item.get('stocked'),'已入库或结束的清单不能修改',409)
         item['complete']=p.complete
+        item['purchased_quantity']=max(item.get('purchased_quantity',0),item['quantity']) if p.complete else 0
+        item['needs_review']=False
+        s['revision']=s.get('revision',0)+1
         c.execute("UPDATE records SET body=? WHERE kind='shopping' AND id=?",(json.dumps(s,ensure_ascii=False),gid))
     return s
 class Message(BaseModel):
@@ -449,12 +473,19 @@ def message(gid:str,p:Message,u=Depends(user)):
 @app.get('/api/health')
 def health():return {'status':'ok'}
 
+@app.get('/api/version')
+def version():
+    path=Path(__file__).with_name('build-info.json')
+    return json.loads(path.read_text()) if path.exists() else {'version':'3.0.0','date':'未知','commit':'未知'}
+
 @app.get('/api/dishes/{did}')
 def dish_detail(did:str,u=Depends(user)):
     d=get('dishes',did);fail(d['family_id']==family(u)['id']);return d
 
 from .v2 import register
 register(app,globals())
+from .discovery import register_discovery
+register_discovery(app,globals())
 from .weather import register_weather
 register_weather(app,user)
 

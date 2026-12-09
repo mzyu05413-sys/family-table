@@ -21,3 +21,4 @@ release/
 coverage/
 playwright-report/
 test-results/
+backend/build-info.json

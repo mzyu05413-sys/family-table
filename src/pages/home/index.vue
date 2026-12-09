@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted, nextTick } from "vue";
 import { onLoad, onShareAppMessage, onPageScroll } from "@dcloudio/uni-app";
 import { api, uploadDishImage } from "../../api";
 import { useStore, days, available } from "../../store";
+import {batchCounts, usable, expiring, expired, rules} from "../../ingredients";
 import type {
   Dish,
   Gathering,
@@ -13,6 +14,11 @@ import type {
 import DishCard from "../../components/DishCard.vue";
 import FamilyPet from "../../components/FamilyPet.vue";
 import WeatherBadge from "../../components/WeatherBadge.vue";
+import AppIcon from "../../components/AppIcon.vue";
+import RecipeDiscovery from "../../components/RecipeDiscovery.vue";
+import {buildInfo} from "../../version";
+const serverBuild=ref<{version:string;date:string;commit:string;dirty?:boolean}|null>(null);
+async function showAbout(){modal.value="about";try{serverBuild.value=await api("/version");}catch{serverBuild.value=null;}}
 import CategoryTabs from "../../components/CategoryTabs.vue";
 import BottomNav from "../../components/BottomNav.vue";
 import EmptyState from "../../components/EmptyState.vue";
@@ -43,7 +49,36 @@ const s = useStore(),
   bootError = ref(""),
   shareText = ref(""),
   profileNote = ref("");
+const shoppingRevision = ref(0);
+const finalServings = ref(2);
+const finalRevision = ref(0);
+const pendingDish = ref<Dish|null>(null);
+const stockTarget = ref<'meal'|'supplies'>('meal');
+const placements = ref<{name:string; category:string; storage_type:string; needs_choice:boolean}[]>([]);
+function setShopping(value:{items:ShoppingItem[];revision?:number}) {
+  shopping.value=value.items;shoppingRevision.value=value.revision || 0;
+}
+async function reloadShopping() {
+  if (current.value) setShopping(await api(`/gatherings/${current.value.id}/shopping-list`));
+}
+async function chooseStock(target:'meal'|'supplies') {
+  await s.run(async () => {
+    const names=target==='meal'?shopping.value.filter(i=>i.complete&&!i.stocked).map(i=>i.name):supplies.value.filter(i=>i.complete).map(i=>i.name);
+    placements.value=await api('/stock-options','POST',{names});
+    stockTarget.value=target;
+    if(placements.value.some(p=>p.needs_choice)) { modal.value='stockPlacement';return; }
+    await executeStock();
+  });
+}
+async function executeStock() {
+  if(placements.value.some(p=>!p.category||!p.storage_type)) throw new Error('请选择分类和存放位置');
+  const body={placements:placements.value};
+  if(stockTarget.value==='meal') setShopping(await api(`/gatherings/${current.value!.id}/stock`,'POST',body));
+  else {await api('/supplies/stock','POST',body);supplies.value=await api('/supplies');}
+  modal.value='';await s.load();toast('已入库，请补充保质期');
+}
 const editingGathering = ref("");
+const counts = computed(() => batchCounts(s.fridge));
 const mealDay = ref(localDate(new Date()));
 const mealDays = computed(() => [0, 1].map(offset => {
   const day = new Date(); day.setDate(day.getDate() + offset);
@@ -137,14 +172,7 @@ async function checkSupply(i: { id: string; complete: boolean }) {
     supplies.value = await api("/supplies");
   });
 }
-async function stockSupplies() {
-  await s.run(async () => {
-    await api("/supplies/stock", "POST");
-    supplies.value = await api("/supplies");
-    await s.load();
-    toast("补货已放进冰箱");
-  });
-}
+async function stockSupplies() { await chooseStock('supplies'); }
 const allergies = ref(""),
   dislikes = ref(""),
   tastes = ref(""),
@@ -259,18 +287,7 @@ async function copyLastWeek() {
     toast("已复制上周安排");
   });
 }
-async function stockPurchased() {
-  await s.run(async () => {
-    shopping.value = (
-      await api<{ items: ShoppingItem[] }>(
-        `/gatherings/${current.value!.id}/stock`,
-        "POST",
-      )
-    ).items;
-    await s.load();
-    toast("已购食材已入库，请在冰箱补充保质期");
-  });
-}
+async function stockPurchased() { await chooseStock('meal'); }
 async function finishMeal() {
   await s.run(async () => {
     await api(`/gatherings/${current.value!.id}/cook`, "POST");
@@ -462,11 +479,6 @@ const recommendations = computed(() =>
     .map((r) => s.dishes.find((d) => d.id === r.did))
     .filter((d): d is Dish => !!d),
 );
-function urgency(d: Dish) {
-  return d.ingredients.filter((i) =>
-    s.fridge.some((f) => f.name === i.name && days(f) >= 0 && days(f) <= 3),
-  ).length;
-}
 const recommended = computed(() => {
   let a = recommendations.value;
   return [...a.slice(offset.value), ...a.slice(0, offset.value)].slice(0, 3);
@@ -494,9 +506,10 @@ const visibleFridge = computed(() =>
   s.fridge.filter(
     (x) =>
       fridgeCategory.value === "全部" ||
+      (fridgeCategory.value === "可用" && usable(x)) ||
       x.category === fridgeCategory.value ||
-      (fridgeCategory.value === "临期" && days(x) >= 0 && days(x) <= 3) ||
-      (fridgeCategory.value === "已过期" && days(x) < 0) ||
+      (fridgeCategory.value === "临期" && expiring(x)) ||
+      (fridgeCategory.value === "已过期" && expired(x)) ||
       (fridgeCategory.value === "库存不足" && x.quantity < (x.minimum || 0)),
   ),
 );
@@ -505,7 +518,7 @@ const ranked = computed(() =>
 );
 const shoppingVisible = computed(() =>
   shopping.value.filter((i) =>
-    shopTab.value === "家里已有" ? i.quantity === 0 : i.quantity > 0,
+    shopTab.value === "家里已有" ? i.quantity === 0 && !i.removed_from_menu && !i.needs_review : i.quantity > 0 || !!i.removed_from_menu || !!i.needs_review,
   ),
 );
 const allergyWarnings = computed(() => {
@@ -556,6 +569,7 @@ const title = computed(
         final: "确定今晚菜单",
         family: "我的家庭",
         recipe: "我的菜谱",
+        discover: "发现好菜",
         recommend: "冰箱里的灵感",
         favorites: "我的爱吃收藏",
         week: "一周吃什么",
@@ -571,6 +585,8 @@ const modalTitle = computed(
         share: "把好食光分享出去",
         profile: "我的口味与忌口",
         join: "接受邀请",
+        stockPlacement:"食材放在哪里",
+        mealPicker:"为哪一餐点菜",
         about: "一起吃饭",
         week: "安排这一天",
         time: "选择时间",
@@ -611,6 +627,10 @@ async function goBack() {
     });
   }
 }
+function backToHistory() {
+  if (backStack[backStack.length - 1]?.page === 'history') return goBack();
+  go('history');
+}
 function toggle(arr: string[], id: string) {
   const i = arr.indexOf(id);
   if (i < 0) arr.push(id);
@@ -635,13 +655,7 @@ async function boot() {
     if (uni.getStorageSync("token")) {
       await s.load();
       if (inviteToken.value) await acceptInvite();
-      else {
-        const latest = [...s.gatherings].reverse();
-        const g =
-          latest.find((g) => statusText(g) === "点餐中") ||
-          latest.find((g) => g.status === "confirmed");
-        if (g) await loadGathering(g.id);
-      }
+
     }
   } catch (e) {
     bootError.value = (e as Error).message;
@@ -692,6 +706,8 @@ async function acceptInvite() {
 async function loadGathering(id: string) {
   current.value = await api<Gathering>("/gatherings/" + id);
   conflicts.value = await api(`/gatherings/${id}/conflicts`);
+  finalServings.value = current.value.servings || 2;
+  finalRevision.value = current.value.shopping_revision || 0;
   finalIds.value = [
     ...(current.value.final_ids.length
       ? current.value.final_ids
@@ -717,56 +733,28 @@ function openDish(d: Dish) {
   go("dish");
   dish.value = d;
 }
-async function ensureTonight(d?: Dish) {
-  if (current.value && current.value.status !== 'voting') current.value = null;
-  if (current.value && !ballotOpen.value)
-    throw new Error("本次点餐已截止，请切换餐次");
-  if (current.value && (!d || current.value.dish_ids.includes(d.id))) return;
-  if (current.value && d)
-    throw new Error("这道菜不在本次聚餐中，请先编辑可点菜品");
-  if (!s.family) throw new Error("请先加入家庭");
-  s.gatherings = await api<Gathering[]>('/gatherings');
-  const nextMeal = new Date(Date.now() + 7200000);
-  const existing = s.gatherings.filter(g => g.date.slice(0,10) === localDate(nextMeal) && mealKind(g) === (nextMeal.getHours()<15 ? 'lunch' : 'dinner') && ['voting','confirmed'].includes(g.status));
-  if (existing.length) {
-    if (existing.length !== 1 || existing[0].status !== 'voting') throw new Error('这餐已有安排，请从首页进入或切换餐次');
-    await loadGathering(existing[0].id);
-    if (d && !current.value!.dish_ids.includes(d.id)) throw new Error('这道菜不在本餐候选菜中，请联系主厨添加');
-    return;
-  }
-  const g = await api<Gathering>("/gatherings", "POST", {
-    name: "今晚一起吃饭",
-    type: "daily",
-    date:
-      localDate(new Date(Date.now() + 7200000)) +
-      " " +
-      new Date(Date.now() + 7200000).toTimeString().slice(0, 5),
-    order_deadline:
-      localDate(new Date(Date.now() + 3600000)) +
-      " " +
-      new Date(Date.now() + 3600000).toTimeString().slice(0, 5),
-    dish_ids: s.dishes.map((d) => d.id),
-    member_ids: s.family?.members || [],
-  });
-  await s.load();
-  await loadGathering(g.id);
+function selectedMealLabel() {
+  return current.value ? `${current.value.date.slice(5,10)} ${mealLabel(current.value)}` : '';
+}
+const selectableMeals = computed(() => s.gatherings.filter(g=>g.status==='voting' && new Date((g.order_deadline||g.date).replace(' ','T')).getTime()>Date.now()));
+async function openMealPicker(d?:Dish) {
+  pendingDish.value=d || null;
+  await s.run(async()=>{s.gatherings=await api<Gathering[]>('/gatherings');modal.value='mealPicker';});
+}
+async function selectMeal(g:Gathering) {
+  await s.run(async()=>{await loadGathering(g.id);modal.value='';});
+  const d=pendingDish.value;pendingDish.value=null;
+  if(d) await vote(d);
 }
 async function vote(d: Dish) {
+  if(!current.value || !ballotOpen.value) { await openMealPicker(d); return; }
   await s.run(async () => {
-    await ensureTonight(d);
-    await api(
-      `/gatherings/${current.value!.id}/votes/${d.id}`,
-      voted(d.id) ? "DELETE" : "POST",
-    );
+    if(!current.value!.dish_ids.includes(d.id)) throw new Error('这道菜不在本餐候选菜中，请联系主厨添加');
+    await api(`/gatherings/${current.value!.id}/votes/${d.id}`, voted(d.id) ? 'DELETE' : 'POST');
     await loadGathering(current.value!.id);
   });
 }
-async function tonight() {
-  await s.run(async () => {
-    await ensureTonight();
-    go("gathering");
-  });
-}
+async function tonight() { await openMealPicker(); }
 function beginCreate() {
   if (!s.family) {
     toast("请先加入家庭");
@@ -842,6 +830,7 @@ async function saveGathering() {
     await s.load();
     await loadGathering(g.id);
     go("gathering");
+    pendingDish.value = null;
   });
 }
 function openCalendar(target: "meal" | "order") {
@@ -1029,12 +1018,19 @@ async function confirmMenu() {
   }
   await s.run(async () => {
     if (!finalIds.value.length) throw new Error("至少选择一道菜");
-    const r = await api<{ items: ShoppingItem[] }>(
+    const preview=await api<{changes:{kind:string;name:string;unit:string;before:number;after:number;purchased:number;needed:number}[];revision:number;unchanged:boolean;added_dishes:string[];removed_dishes:string[];before_servings:number;servings:number}>(`/gatherings/${current.value!.id}/final-menu/preview`,'POST',{dish_ids:finalIds.value,servings:finalServings.value,expected_revision:finalRevision.value});
+    if(!preview.unchanged && current.value!.status==='confirmed') {
+      const summary=[preview.added_dishes.length?'新增菜品：'+preview.added_dishes.join('、'):'',preview.removed_dishes.length?'移除菜品：'+preview.removed_dishes.join('、'):'',`用餐份数：${preview.before_servings} → ${preview.servings} 人份`].filter(Boolean).join('\n');
+      const text=summary+'\n'+preview.changes.map(i=>`${i.kind==='added'?'新增':i.kind==='removed'?'移除':'用量变化'} ${i.name}：${i.before} → ${i.after}${i.unit}${i.purchased?`；原已购 ${i.purchased}${i.unit}，新需采购 ${i.needed}${i.unit}`:''}`).join('\n') || '仅调整用餐份数';
+      const ok=await new Promise<boolean>(resolve=>uni.showModal({title:'核对菜单变化',content:text,confirmText:'确认保存',success:r=>resolve(!!r.confirm),fail:()=>resolve(false)}));
+      if(!ok)return;
+    }
+    const r = await api<{ items: ShoppingItem[];revision:number }>(
       `/gatherings/${current.value!.id}/final-menu`,
       "POST",
-      { dish_ids: finalIds.value, allergy_confirmed: confirmed },
+      { dish_ids: finalIds.value, servings:finalServings.value, expected_revision:finalRevision.value, changes_confirmed:true, allergy_confirmed: confirmed },
     );
-    shopping.value = r.items;
+    setShopping(r);
     await loadGathering(current.value!.id);
     await s.load();
     resultTools.value = false;
@@ -1055,39 +1051,25 @@ async function openShopping() {
       go("shopping");
       return;
     }
-    shopping.value = (
-      await api<{ items: ShoppingItem[] }>(
-        `/gatherings/${current.value.id}/shopping-list`,
-      )
-    ).items;
+    await reloadShopping();
     go("shopping");
   });
 }
 async function checkItem(i: ShoppingItem) {
-  await s.run(async () => {
-    shopping.value = (
-      await api<{ items: ShoppingItem[] }>(
-        `/gatherings/${current.value!.id}/shopping-list/${i.id}`,
-        "PUT",
-        { complete: !i.complete },
-      )
-    ).items;
+  if(i.stocked)return;
+  await s.run(async()=>{
+    try {setShopping(await api(`/gatherings/${current.value!.id}/shopping-list/${i.id}`,'PUT',{complete:i.needs_review?true:!i.complete,expected_revision:shoppingRevision.value}));}
+    catch(e) {await reloadShopping();throw e;}
   });
 }
 async function allDone() {
-  await s.run(async () => {
-    for (const i of shopping.value.filter((i) => i.quantity > 0 && !i.complete))
-      await api(
-        `/gatherings/${current.value!.id}/shopping-list/${i.id}`,
-        "PUT",
-        { complete: true },
-      );
-    shopping.value = (
-      await api<{ items: ShoppingItem[] }>(
-        `/gatherings/${current.value!.id}/shopping-list`,
-      )
-    ).items;
-    toast("采购完成，准备开饭！");
+  await s.run(async()=>{
+    try {
+      for(const i of shopping.value.filter(i=>i.quantity>0&&!i.complete)) {
+        setShopping(await api(`/gatherings/${current.value!.id}/shopping-list/${i.id}`,'PUT',{complete:true,expected_revision:shoppingRevision.value}));
+      }
+    } catch(e) {await reloadShopping();throw e;}
+    toast('采购完成，准备开饭！');
   });
 }
 async function switchGTab(t: string) {
@@ -1230,11 +1212,7 @@ const refreshTimer = setInterval(async () => {
     try {
       supplies.value = await api("/supplies");
       if (!current.value || current.value.status !== "confirmed") return;
-      shopping.value = (
-        await api<{ items: ShoppingItem[] }>(
-          `/gatherings/${current.value.id}/shopping-list`,
-        )
-      ).items;
+      await reloadShopping();
     } catch {
       /* foreground actions show connectivity errors */
     }
@@ -1362,7 +1340,7 @@ onUnmounted(() => clearInterval(refreshTimer));
                 color="#35A65A"
                 :checked="demoSeed"
                 @change="demoSeed = eventValue($event)" /></view
-            ><button class="primary" @click="createFamily">创建我的家庭</button
+            ><button class="primary" :disabled="s.busy" @click="createFamily">创建我的家庭</button
             ><text class="separator-text">或者，加入家人朋友的邀请</text
             ><input
               class="input"
@@ -1377,7 +1355,7 @@ onUnmounted(() => clearInterval(refreshTimer));
               ><view class="input"
                 >{{ inviteKind === "family" ? "家庭邀请" : "聚餐邀请" }} ⌄</view
               ></picker
-            ><button class="secondary" @click="s.run(acceptInvite)">
+            ><button class="secondary" :disabled="s.busy" @click="s.run(acceptInvite)">
               接受邀请
             </button></view
           ></view
@@ -1420,35 +1398,21 @@ onUnmounted(() => clearInterval(refreshTimer));
             ></view
           >
           <view v-if="page === 'home'" class="page home-page">
-            <view class="greeting row between"
-              ><view
-                ><text class="eyebrow">每一餐，都是小团圆</text
-                ><view class="greeting-weather"><text class="greeting-title"
-                  >{{
-                    new Date().getHours() < 12
-                      ? "早上好"
-                      : new Date().getHours() < 18
-                        ? "下午好"
-                        : "晚上好"
-                  }}
-                  </text><WeatherBadge /></view
-                ><text class="muted">今晚想吃点什么？</text
-                ><text class="tiny muted"
-                  >冰箱里还有
-                  {{
-                    s.fridge.filter((f) => f.quantity > 0 && days(f) >= 0)
-                      .length
-                  }}
-                  样食材</text
-                ></view
-              ><view class="family-pill" @click="go('family')"
-                >⌂ {{ s.family?.name || "做客中" }} ⌄</view
-              ></view
-            >
+            <view class="greeting">
+              <view class="home-topline">
+                <text class="eyebrow">每一餐，都是小团圆</text>
+                <button class="family-pill" @click="go('family')" :aria-label="`查看家庭：${s.family?.name || '做客中'}`">
+                  <view class="family-emblem"><AppIcon name="home" :size="21" /></view>
+                  <text class="family-name">{{ s.family?.name || '做客中' }}</text><text class="family-chevron">›</text>
+                </button>
+              </view>
+              <view class="greeting-weather"><text class="greeting-title">{{ new Date().getHours() < 12 ? '早上好' : new Date().getHours() < 18 ? '下午好' : '晚上好' }}</text><WeatherBadge /></view>
+              <view class="greeting-caption"><text>今天想吃点什么？</text><text class="pantry-caption">冰箱有 {{ counts.usable }} 批新鲜待用</text></view>
+            </view>
             <view class="meal-day-picker"><button v-for="day in mealDays" :key="day.value" class="day-option" :class="{selected:mealDay===day.value}" @click="mealDay=day.value">{{ day.label }} · {{ day.value.slice(5) }}</button></view>
             <view class="daily-meals">
               <view v-for="kind in (['lunch','dinner'] as const)" :key="kind" class="daily-meal-card" :class="kind">
-                <text class="meal-slot-title">{{ kind === 'lunch' ? '☀ 午餐' : '☾ 晚餐' }}</text>
+                <view class="meal-slot-heading"><view class="meal-slot-icon"><AppIcon :name="kind === 'lunch' ? 'sun' : 'moon'" :size="22" /></view><text class="meal-slot-title">{{ kind === 'lunch' ? '午餐' : '晚餐' }}</text></view>
                 <view v-for="g in dayMeals(kind)" :key="g.id" class="meal-arrangement" @click="openGathering(g)">
                   <view class="row between"><text class="card-title">{{ g.name }}</text><text class="pill">{{ statusText(g) }}</text></view>
                   <text class="tiny muted">{{ g.date.slice(11) }} · {{ chefName(g) }} 主厨</text>
@@ -1479,31 +1443,31 @@ onUnmounted(() => clearInterval(refreshTimer));
             >
             <view class="quick-grid"
               ><view @click="go('fridge')"
-                ><text class="quick-icon blue">▣</text><text>冰箱库存</text
+                ><view class="quick-icon blue"><AppIcon name="fridge" :size="24" /></view><text>冰箱库存</text
                 ><text class="tiny muted"
-                  >{{ s.fridge.length }} 种新鲜</text
+                  >共 {{ counts.total }} 批 · 可用 {{ counts.usable }} 批</text
                 ></view
               ><view @click="go('menu')"
-                ><text class="quick-icon amber">▤</text><text>菜谱</text
+                ><view class="quick-icon amber"><AppIcon name="book" :size="24" /></view><text>菜谱</text
                 ><text class="tiny muted">跟着冰箱吃</text></view
               ><view @click="go('history')"
-                ><text class="quick-icon pink">♧</text><text>点餐记录</text
+                ><view class="quick-icon pink"><AppIcon name="history" :size="24" /></view><text>点餐记录</text
                 ><text class="tiny muted">看看每餐吃什么</text></view
               ><view @click="go('family')"
-                ><text class="quick-icon coral">⌂</text><text>家庭</text
+                ><view class="quick-icon coral"><AppIcon name="people" :size="24" /></view><text>家庭</text
                 ><text class="tiny muted">记住大家的喜欢</text></view
               ></view
             >
             <view
-              v-if="s.fridge.some((f) => days(f) >= 0 && days(f) <= 3)"
-              class="fresh-tip"
-              @click="go('fridge')"
+              v-if="counts.expiring > 0"
+              class="fresh-tip expiring-banner"
+              @click="go('fridge'); fridgeCategory = '临期'"
               ><text>🌱</text
               ><text
                 >{{
-                  s.fridge.filter((f) => days(f) >= 0 && days(f) <= 3).length
+                  counts.expiring
                 }}
-                种食材正新鲜，今天把它们做成美味吧</text
+                批食材临期，今天把它们做成美味吧</text
               ><text>›</text></view
             >
             <view class="section-heading"
@@ -1521,6 +1485,7 @@ onUnmounted(() => clearInterval(refreshTimer));
               ><view v-for="d in recommended" :key="d.id"
                 ><DishCard
                   :dish="d"
+                  :meal-label="current && ballotOpen ? selectedMealLabel() : undefined"
                   :count="count(d.id)"
                   :selected="voted(d.id)"
                   @open="openDish(d)"
@@ -1582,9 +1547,10 @@ onUnmounted(() => clearInterval(refreshTimer));
             "
             class="page"
           >
-            <view v-if="current?.status === 'voting'" class="context-pill" @click="openGathering(current)"
-              >正在为 {{ current.date.slice(0,10) }} {{ mealLabel(current) }}「{{ current.name }}」选菜 <text>›</text></view
-            ><view v-if="current" class="row between"><button class="text-button" @click="current=null">结束本餐选菜</button><button class="text-button" @click="go('gatherings')">切换餐次</button></view
+            <button v-if="(page === 'menu' || page === 'recipe') && s.user?.family_id" class="discover-entry" @click="go('discover')"><view class="discover-entry-icon">✧</view><view class="grow"><text class="card-title">发现好菜</text><text class="tiny muted">食材搭一搭，把新味道带回家</text></view><text>›</text></button>
+            <view v-if="current" class="context-pill" @click="openGathering(current)"
+              >正在为 {{ current.date.slice(0,10) }} {{ mealLabel(current) }}「{{ current.name }}」选菜 · {{ statusText(current) }} <text>›</text></view
+            ><view v-if="current" class="row between"><button class="text-button" @click="current=null">结束本餐选菜</button><button class="text-button" @click="openMealPicker()">切换餐次</button></view
             ><view class="search-box"
               ><text>⌕</text
               ><input
@@ -1620,6 +1586,7 @@ onUnmounted(() => clearInterval(refreshTimer));
                 :key="d.id"
                 ><DishCard
                   :dish="d"
+                  :meal-label="current && ballotOpen ? selectedMealLabel() : undefined"
                   :count="count(d.id)"
                   :selected="voted(d.id)"
                   :match="page === 'recommend' ? match(d) : undefined"
@@ -1635,6 +1602,7 @@ onUnmounted(() => clearInterval(refreshTimer));
               description="换个关键词，或记录一道新菜谱吧。"
             />
           </view>
+          <view v-else-if="page === 'discover'" class="page"><RecipeDiscovery /></view>
           <view v-else-if="page === 'dish' && dish" class="page detail-page"
             ><image
               class="detail-photo"
@@ -1659,7 +1627,7 @@ onUnmounted(() => clearInterval(refreshTimer));
                   :class="{ selected: voted(dish.id) }"
                   @click="vote(dish)"
                 >
-                  {{ voted(dish.id) ? "✓ 已想吃" : "♡ 想吃" }}
+                  {{ current && ballotOpen ? (voted(dish.id) ? "撤回本餐" : `为 ${selectedMealLabel()} 点菜`) : "选择餐次" }}
                 </button></view
               ><button
                 class="favorite-button"
@@ -1712,19 +1680,16 @@ onUnmounted(() => clearInterval(refreshTimer));
                 </button></view
               ><button class="primary" @click="vote(dish)">
                 {{
-                  voted(dish.id) ? "✓ 这道菜在我的心愿里" : "♥ 我也想吃这道菜"
+                  current && ballotOpen ? (voted(dish.id) ? "撤回本餐" : `为 ${selectedMealLabel()} 点菜`) : "选择餐次点菜"
                 }}</button
               ><button
                 v-if="s.isOwner"
                 class="secondary"
                 @click="
-                  s.run(async () => {
-                    await ensureTonight(dish!);
-                    go('final');
-                  })
+                  openMealPicker(dish!)
                 "
               >
-                加入今晚菜单 / 检查食材
+                选择餐次点这道菜
               </button></view
             ></view
           >
@@ -1741,20 +1706,22 @@ onUnmounted(() => clearInterval(refreshTimer));
             ><view class="stats-card"
               ><view
                 ><text>{{ s.fridge.length }}</text
-                ><text>食材总数</text></view
+                ><text>总批次</text></view
+              ><view><text>{{ counts.usable }}</text><text>可用批次</text></view
               ><view class="orange"
                 ><text>{{
-                  s.fridge.filter((f) => days(f) >= 0 && days(f) <= 3).length
+                  counts.expiring
                 }}</text
                 ><text>即将过期</text></view
               ><view class="red"
-                ><text>{{ s.fridge.filter((f) => days(f) < 0).length }}</text
+                ><text>{{ counts.expired }}</text
                 ><text>已经过期</text></view
               ></view
             ><CategoryTabs
               v-model="fridgeCategory"
               :items="[
                 '全部',
+                '可用',
                 '临期',
                 '已过期',
                 '库存不足',
@@ -1821,7 +1788,8 @@ onUnmounted(() => clearInterval(refreshTimer));
                 <view class="history-card-footer"><text>这一餐，大家点了什么</text><text>查看详情 ›</text></view>
               </view>
             </view>
-            <EmptyState v-if="!historyMeals.length" icon="🍲" title="等一顿热乎乎的饭" description="确认点餐后，这一天的菜单就会留在这里。" />
+            <EmptyState v-if="!historyMeals.length" icon="🍲" :title="s.gatherings.length ? '没有匹配的餐次' : '等一顿热乎乎的饭'" :description="s.gatherings.length ? '试试其他日期或菜名。' : '从安排第一餐开始，留下餐桌记忆。'" />
+            <button v-if="!historyMeals.length" class="secondary" @click="s.gatherings.length ? (historyQuery='',historyFilter='all',historyStatus='all') : beginCreate()">{{ s.gatherings.length ? '清空筛选' : '安排第一餐' }}</button>
             <text class="home-footer">一起吃饭 v3.0 · 好好吃饭，慢慢相伴</text>
           </view>
           <view v-else-if="page === 'gatherings'" class="page"
@@ -2148,7 +2116,7 @@ onUnmounted(() => clearInterval(refreshTimer));
             >
             <view class="action-stack"
               ><button v-if="current.status === 'confirmed'" class="primary" :disabled="s.busy" @click="completeMeal">这餐做好了 · 标记完成</button
-              ><button class="secondary" @click="go('history')">
+              ><button class="secondary" @click="backToHistory">
                 返回点餐历史</button
               ><button v-if="s.family" class="secondary" @click="repeatMeal">这顿再吃一次 · 选择新日期</button
               ><button
@@ -2409,7 +2377,7 @@ onUnmounted(() => clearInterval(refreshTimer));
             ><text class="section-sub"
               >选刚刚好的分量，把大家的喜欢端上桌。</text
             ><view v-if="current.status === 'confirmed'" class="warning"
-              >调整后会按当前库存重新生成采购清单，已购状态将重置。</view
+              >调整前会展示变化；不变的条目保留已购状态，用量变化请核对原购量与新需量。</view
             ><view v-if="allergyWarnings.length" class="warning"
               >⚠ 请照顾家人的忌口：{{ allergyWarnings.join("；") }}</view
             ><view class="card"
@@ -2430,7 +2398,9 @@ onUnmounted(() => clearInterval(refreshTimer));
                 ></view
               ></view
             ><text class="fresh-tip"
-              >确认后即可查看这餐菜单，以及每道菜是谁点的。</text
+              >确认后即可查看这餐菜单，以及每道菜是谁点的。</text>
+            <view class="row"><text>用餐份数</text><input class="input final-servings" type="number" v-model.number="finalServings" /></view>
+            <button class="text-button" @click="s.run(async()=>{await loadGathering(current!.id);toast('已刷新，请重新核对选菜');})">刷新菜单版本</button
             ><button
               class="primary"
               :loading="s.busy"
@@ -2454,15 +2424,15 @@ onUnmounted(() => clearInterval(refreshTimer));
                 :class="{ active: shopTab === '家里已有' }"
                 @click="shopTab = '家里已有'"
                 >家里已有 ({{
-                  shopping.filter((i) => i.quantity === 0).length
+                  shopping.filter((i) => i.quantity === 0 && !i.removed_from_menu && !i.needs_review).length
                 }})</text
               ></view
             ><view
               v-for="i in shoppingVisible"
               :key="i.id"
               class="shopping-row"
-              :class="{ completed: i.complete }"
-              @click="i.quantity > 0 ? checkItem(i) : undefined"
+              :class="{ completed: i.complete && !i.needs_review }"
+              @click="i.quantity > 0 || i.removed_from_menu || i.needs_review ? checkItem(i) : undefined"
               ><text
                 class="check"
                 :class="{ checked: i.complete || i.quantity === 0 }"
@@ -2470,14 +2440,15 @@ onUnmounted(() => clearInterval(refreshTimer));
               ><view class="grow"
                 ><text>{{ i.name }}</text
                 ><text class="tiny muted"
-                  >{{ i.quantity || i.required }}{{ i.unit }}</text
+                  >{{ i.complete ? (i.purchased_quantity ?? i.quantity) : (i.quantity || i.required) }}{{ i.unit }}</text>
+                <text v-if="i.unit_warning" class="tiny red">{{ i.unit_warning }}</text>
+                <text v-if="i.needs_review" class="tiny red">原已购 {{ i.purchased_quantity }}{{ i.unit }}，新需采购 {{ i.quantity }}{{ i.unit }} · 点此核对差额</text>
+                <text v-if="i.removed_from_menu" class="tiny muted">已移出菜单，保留已购食材</text
                 ></view
               ><text class="tiny muted">{{
-                i.quantity === 0
-                  ? "库存充足"
-                  : i.complete
-                    ? "已购买"
-                    : "需 " + i.required + i.unit
+                i.stocked ? "已入库" : i.needs_review ? "待核对" : i.complete
+                  ? "已购买"
+                  : i.quantity === 0 ? "库存充足" : "需 " + i.required + i.unit
               }}</text></view
             ><EmptyState
               v-if="!shoppingVisible.length"
@@ -2598,7 +2569,7 @@ onUnmounted(() => clearInterval(refreshTimer));
               ><view @click="modal = 'join'"
                 ><text>💌</text><text class="grow">接受邀请</text
                 ><text class="muted">›</text></view
-              ><view @click="modal = 'about'"
+              ><view @click="showAbout"
                 ><text>♡</text><text class="grow">关于一起吃饭</text
                 ><text class="muted">›</text></view
               ></view
@@ -2625,6 +2596,20 @@ onUnmounted(() => clearInterval(refreshTimer));
             ><text class="section-title">{{ modalTitle }}</text
             ><text class="close" @click="modal = ''">×</text></view
           ><scroll-view scroll-y class="modal-scroll">
+            <view v-if="modal === 'mealPicker'" class="action-stack">
+              <text class="muted">选定餐次后才会投票；关闭不会创建餐次。</text>
+              <button v-for="g in selectableMeals" :key="g.id" class="secondary meal-choice" @click="selectMeal(g)">{{ g.date }} · {{ mealLabel(g) }} · {{ g.name }}</button>
+              <text v-if="!selectableMeals.length" class="muted">暂无可点餐次</text>
+              <button class="primary" @click="modal='';beginCreate()">新建一餐</button>
+            </view>
+            <view v-if="modal === 'stockPlacement'" class="action-stack">
+              <text class="muted">新食材或存放设置有分歧，请确认一次；之后自动沿用。</text>
+              <view v-for="p in placements.filter(p=>p.needs_choice)" :key="p.name" class="placement-row"><text>{{ p.name }}</text>
+                <picker :range="rules.categories" @change="p.category=rules.categories[Number(eventValue($event))]"><view class="input">{{ p.category || '选择分类' }}</view></picker>
+                <picker :range="rules.storage" @change="p.storage_type=rules.storage[Number(eventValue($event))]"><view class="input">{{ p.storage_type || '选择存放位置' }}</view></picker>
+              </view>
+              <button class="primary" :disabled="s.busy" @click="s.run(executeStock)">确认位置并入库</button>
+            </view>
             <view v-if="modal === 'time'" class="chip-row"
               ><button
                 v-for="slot in timeSlots"
@@ -3021,7 +3006,7 @@ onUnmounted(() => clearInterval(refreshTimer));
               ><text class="muted"
                 >一起决定吃什么，记住家人的喜欢。<br />为家庭和熟人相聚而做的轻量点餐工具。</text
               ><text class="tiny muted"
-                >v1.0 · 本地开发版<br />微信登录与分享需配置小程序环境。</text
+                >前端 v{{ buildInfo.version }} · {{ buildInfo.date }} · {{ buildInfo.commit }}{{ buildInfo.dirty ? " · 含未提交改动" : "" }}<br />后端 {{ serverBuild ? `v${serverBuild.version} · ${serverBuild.date} · ${serverBuild.commit}${serverBuild.dirty ? " · 含未提交改动" : ""}` : '版本未知' }}<br />微信登录与分享需配置小程序环境。</text
               ></view
             >
           </scroll-view></view

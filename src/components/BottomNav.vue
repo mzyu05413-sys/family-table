@@ -1,24 +1,25 @@
 <script setup lang="ts">
+import AppIcon, { type IconName } from "./AppIcon.vue";
 defineProps<{ modelValue: string }>();
 defineEmits<{ "update:modelValue": [value: string] }>();
-const tabs = [
-  ["home", "⌂", "首页"],
-  ["menu", "▤", "菜谱"],
-  ["fridge", "▣", "冰箱"],
-  ["history", "♡", "点餐历史"],
-  ["profile", "♙", "我的"],
+const tabs: { id: string; icon: IconName; label: string }[] = [
+  { id: "home", icon: "home", label: "首页" },
+  { id: "menu", icon: "book", label: "菜谱" },
+  { id: "fridge", icon: "fridge", label: "冰箱" },
+  { id: "history", icon: "history", label: "点餐历史" },
+  { id: "profile", icon: "person", label: "我的" },
 ];
 </script>
 <template>
   <view class="bottom-nav"
     ><view
       v-for="t in tabs"
-      :key="t[0]"
+      :key="t.id"
       class="nav-item"
-      :class="{ active: modelValue === t[0] }"
-      @click="$emit('update:modelValue', t[0])"
-      ><text class="nav-icon">{{ t[1] }}</text
-      ><text>{{ t[2] }}</text
+      :class="{ active: modelValue === t.id }"
+      @click="$emit('update:modelValue', t.id)"
+      ><view class="nav-icon"><AppIcon :name="t.icon" :size="23" /></view
+      ><text>{{ t.label }}</text
       ><view class="nav-dot" /></view
   ></view>
 </template>

@@ -1,6 +1,6 @@
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
-const base = 'http://127.0.0.1:8092';
+const base = process.env.FAMILY_TEST_URL || 'http://127.0.0.1:8092';
 (async () => {
   const browser = await chromium.launch({headless:true,channel:'chrome'});
   let page;
@@ -13,6 +13,7 @@ const base = 'http://127.0.0.1:8092';
     await page.getByText('开启本地体验 →',{exact:true}).click();
     const owner=await (await loginResponse).json();
     const headers={Authorization:`Bearer ${owner.token}`};
+    await page.locator('.loading-line').waitFor({state:'hidden'});
     await page.getByText('创建我的家庭',{exact:true}).click();
     await page.locator('.daily-meals').waitFor();
     assert.equal(await page.locator('.daily-meal-card').count(),2);

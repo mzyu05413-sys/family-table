@@ -5,6 +5,7 @@ defineProps<{
   count?: number;
   selected?: boolean;
   match?: number;
+  mealLabel?: string;
 }>();
 defineEmits<{ open: []; vote: [] }>();
 </script>
@@ -19,15 +20,15 @@ defineEmits<{ open: []; vote: [] }>();
     ><view class="dish-body"
       ><text class="dish-name">{{ dish.name }}</text
       ><text class="muted tiny dish-taste">{{ dish.taste }}</text
-      ><view class="row between"
+      ><view class="row between meal-vote-actions"
         ><text class="vote-count"
-          ><text class="heart">♥</text> {{ count || 0 }}人想吃</text
+          >{{ mealLabel ? `${mealLabel} · ${count || 0}票` : '点菜前先选餐次' }}</text
         ><button
           class="vote-btn"
           :class="{ selected }"
           @click.stop="$emit('vote')"
         >
-          {{ selected ? "✓ 已想吃" : "想吃" }}
+          {{ mealLabel ? (selected ? '撤回本餐' : '点这道菜') : '选择餐次' }}
         </button></view
       ></view
     ></view

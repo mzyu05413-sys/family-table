@@ -25,15 +25,18 @@ def conflicts(dishes, people):
                 result.append(dict(did=d['id'],uid=p['id'],severity='dislike',message=f"{p['nickname']}：不吃辣"))
     return result
 
-def normalize(i):
-    factors={'kg':('g',1000),'斤':('g',500),'L':('ml',1000),'l':('ml',1000)}
-    result=dict(i)
-    if result['unit'] in factors:
-        result['unit'],factor=factors[result['unit']]
-        result['quantity']=round(result['quantity']*factor,4)
-        if 'minimum' in result:result['minimum']=round(result['minimum']*factor,4)
-    return result
+from .ingredients import normalize, key, canonical, usable, expiring, resolve_placements, placement_options
 
+class Placement(BaseModel):
+    name:str=Field(min_length=1,max_length=40)
+    category:str
+    storage_type:str
+
+class StockInput(BaseModel):
+    placements:list[Placement]=Field(default_factory=list)
+
+class PlacementInput(BaseModel):
+    names:list[str]=Field(max_length=100)
 
 class Phone(BaseModel):
     phone:str=Field(pattern=r'^1[3-9]\d{9}$')
@@ -165,7 +168,7 @@ def register(app, context):
         f=family(u);ds=[d for d in allof('dishes') if d['family_id']==f['id'] and not d.get('archived')]
         people=[get('users',i) for i in f['members']]
         warnings=conflicts(ds,people)
-        stock=[i for i in allof('fridge') if i['family_id']==f['id'] and (not i.get('expire_date') or i['expire_date']>=str(date.today()))]
+        stock=[normalize(i) for i in allof('fridge') if i['family_id']==f['id'] and usable(i)]
         meals=[g for g in allof('gatherings') if g['family_id']==f['id'] and g['status']=='completed']
         with db() as c:favorites=[dict(r) for r in c.execute('SELECT did,uid FROM favorites') if r['uid'] in f['members']]
         result=[]
@@ -173,11 +176,11 @@ def register(app, context):
             history=[g for g in meals if d['id'] in g['final_ids']]
             recent=[g for g in history if (date.today()-date.fromisoformat(g.get('completed_at',g['date'])[:10])).days<7]
             if any(w['did']==d['id'] and w['severity']=='allergy' for w in warnings) or len(recent)>=2:continue
-            matched=sum(sum(i['quantity'] for i in stock if i['name']==ing['name'] and i['unit']==ing['unit'])>=ing['quantity'] for ing in d['ingredients'])
+            matched=sum(sum(i['quantity'] for i in stock if key(i)==key(ing))>=normalize(ing)['quantity'] for ing in d['ingredients'])
             ratio=round(100*matched/max(1,len(d['ingredients'])));score=ratio
             reasons=[f'冰箱已有 {ratio}% 食材']
-            expiring=next((i['name'] for i in stock if i.get('expire_date') and (date.fromisoformat(i['expire_date'])-date.today()).days<=3 and any(x['name']==i['name'] for x in d['ingredients'])),None)
-            if expiring:score+=35;reasons.insert(0,'可以消耗临期'+expiring)
+            near=next((i['name'] for i in stock if expiring(i) and any(key(x)==key(i) for x in d['ingredients'])),None)
+            if near:score+=35;reasons.insert(0,'可以消耗临期'+near)
             favorite=next((x for x in favorites if x['did']==d['id']),None)
             if favorite:score+=15;reasons.append(get('users',favorite['uid'])['nickname']+'收藏')
             last=max((g.get('completed_at',g['date']) for g in history),default='')
@@ -195,23 +198,29 @@ def register(app, context):
         fail(g['status']!='completed','已完成的菜单不能取消',409)
         g['status']='cancelled';g['invite']='';return save('gatherings',g)
 
+    @app.post('/api/stock-options')
+    def stock_options(p:PlacementInput,u=Depends(user)):
+        with db() as c:return placement_options(c,family(u)['id'],p.names)
+
     @app.post('/api/gatherings/{gid}/stock')
-    def stock(gid:str,u=Depends(user)):
+    def stock(gid:str,p:StockInput=StockInput(),u=Depends(user)):
         g=gathering(gid,u);fail(g['family_id']==family(u)['id'])
-        import json
+        from .menus import read,write
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
-            g=json.loads(c.execute("SELECT body FROM records WHERE kind='gatherings' AND id=?",(gid,)).fetchone()['body'])
+            g=read(c,'gatherings',gid)
             fail(g['status']=='confirmed','请先确定菜单',409)
-            row=c.execute("SELECT body FROM records WHERE kind='shopping' AND id=?",(gid,)).fetchone()
-            fail(row is not None,'采购清单不存在',404); shopping=json.loads(row['body'])
-            for item in shopping['items']:
-                if item['quantity']>0 and item['complete'] and not item.get('stocked'):
-                    entry=dict(id=uid(),family_id=g['family_id'],name=item['name'],quantity=item['quantity'],unit=item['unit'],emoji=item.get('emoji','🥬'),category='蔬菜',storage_type='冷藏',purchase_date=str(date.today()),expire_date=None,note='采购入库，请补充保质期')
-                    c.execute('INSERT INTO records VALUES(?,?,?)',('fridge',entry['id'],json.dumps(entry,ensure_ascii=False)))
-                    item['stocked']=True
-            c.execute("UPDATE records SET body=? WHERE kind='shopping' AND id=?",(json.dumps(shopping,ensure_ascii=False),gid))
-        return shopping
+            shopping=read(c,'shopping',gid)
+            pending=[i for i in shopping['items'] if i['complete'] and not i.get('stocked') and i.get('purchased_quantity',i['quantity'])>0]
+            fail(not any(i.get('needs_review') for i in pending),'菜单用量已变化，请先核对已购差额',409)
+            settings=resolve_placements(c,g['family_id'],[i['name'] for i in pending],[choice.model_dump() for choice in p.placements])
+            for item in pending:
+                entry=dict(id=uid(),family_id=g['family_id'],name=item['name'],quantity=item.get('purchased_quantity',item['quantity']),unit=item['unit'],emoji=item.get('emoji','🥬'),**settings[canonical(item['name'])],purchase_date=str(date.today()),expire_date=None,note='采购入库，请补充保质期')
+                write(c,'fridge',entry)
+                item['stocked']=True
+            if pending:shopping['revision']=shopping.get('revision',0)+1
+            write(c,'shopping',shopping)
+            return shopping
 
     @app.post('/api/gatherings/{gid}/complete')
     def complete_meal(gid:str,u=Depends(user)):
@@ -237,12 +246,15 @@ def register(app, context):
             if g['status']=='completed':return g
             fail(g['status']=='confirmed','请先确定菜单',409)
             stock=[json.loads(r['body']) for r in c.execute("SELECT body FROM records WHERE kind='fridge'")]
-            stock=[i for i in stock if i['family_id']==g['family_id'] and (not i.get('expire_date') or i['expire_date']>=str(date.today()))]
+            stock=[normalize(i) for i in stock if i['family_id']==g['family_id'] and usable(i)]
             stock.sort(key=lambda x:x.get('expire_date') or '9999')
             shopping=json.loads(c.execute("SELECT body FROM records WHERE kind='shopping' AND id=?",(gid,)).fetchone()['body'])
-            needs={(i['name'],i['unit']):i['required'] for i in shopping['items']}
+            needs={}
+            for i in shopping['items']:
+                amount=normalize({**i,'quantity':i['required']})['quantity']
+                needs[key(i)]=needs.get(key(i),0)+amount
             for (name,unit),amount in needs.items():
-                entries=[i for i in stock if i['name']==name and i['unit']==unit]
+                entries=[i for i in stock if key(i)==(name,unit)]
                 fail(sum(i['quantity'] for i in entries)+0.0001>=amount,f'{name}库存不足，请先将采购食材入库',409)
                 for i in entries:
                     used=min(amount,i['quantity']);i['quantity']=round(i['quantity']-used,4);amount-=used
@@ -273,19 +285,19 @@ def register(app, context):
 
     @app.post('/api/fridge/{iid}/replenish')
     def replenish(iid:str,u=Depends(user)):
-        fid=family(u)['id'];item=get('fridge',iid);fail(item['family_id']==fid)
+        fid=family(u)['id'];item=normalize(get('fridge',iid));fail(item['family_id']==fid)
         import json
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
-            key=hashlib.sha256((fid+'|'+item['name']+'|'+item['unit']).encode()).hexdigest()
-            r=c.execute("SELECT body FROM records WHERE kind='supplies' AND id=?",(key,)).fetchone()
+            supply_key=hashlib.sha256((fid+'|'+canonical(item['name'])+'|'+item['unit']).encode()).hexdigest()
+            r=c.execute("SELECT body FROM records WHERE kind='supplies' AND id=?",(supply_key,)).fetchone()
             if r and not json.loads(r['body']).get('stocked'):return json.loads(r['body'])
             stock=[json.loads(r['body']) for r in c.execute("SELECT body FROM records WHERE kind='fridge'")]
-            total=sum(x['quantity'] for x in stock if x['family_id']==fid and x['name']==item['name'] and x['unit']==item['unit'] and (not x.get('expire_date') or x['expire_date']>=str(date.today())))
+            total=sum(normalize(x)['quantity'] for x in stock if x['family_id']==fid and key(x)==key(item) and usable(x))
             amount=max(0,item.get('minimum',0)-total)
             fail(amount>0,'库存足够，无需补货',409)
-            entry=dict(id=key,family_id=fid,name=item['name'],unit=item['unit'],quantity=amount,emoji=item.get('emoji','🥬'),category=item.get('category','蔬菜'),storage_type=item.get('storage_type','冷藏'),complete=False,stocked=False)
-            c.execute('INSERT OR REPLACE INTO records VALUES(?,?,?)',('supplies',key,json.dumps(entry,ensure_ascii=False)))
+            entry=dict(id=supply_key,family_id=fid,name=item['name'],unit=item['unit'],quantity=amount,emoji=item.get('emoji','🥬'),category=item.get('category','蔬菜'),storage_type=item.get('storage_type','冷藏'),complete=False,stocked=False)
+            c.execute('INSERT OR REPLACE INTO records VALUES(?,?,?)',('supplies',supply_key,json.dumps(entry,ensure_ascii=False)))
         return entry
 
     @app.put('/api/supplies/{sid}')
@@ -301,15 +313,17 @@ def register(app, context):
         return entry
 
     @app.post('/api/supplies/stock')
-    def stock_supplies(u=Depends(user)):
+    def stock_supplies(p:StockInput=StockInput(),u=Depends(user)):
         fid=family(u)['id']
         import json
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
             entries=[json.loads(r['body']) for r in c.execute("SELECT body FROM records WHERE kind='supplies'")]
-            for entry in entries:
-                if entry['family_id']!=fid or not entry['complete'] or entry.get('stocked'):continue
-                item={k:entry[k] for k in ('name','unit','quantity','emoji','category','storage_type')}
+            pending=[e for e in entries if e['family_id']==fid and e['complete'] and not e.get('stocked')]
+            settings=resolve_placements(c,fid,[e['name'] for e in pending],[choice.model_dump() for choice in p.placements])
+            for entry in pending:
+                item={k:entry[k] for k in ('name','unit','quantity','emoji')}
+                item.update(settings[canonical(entry['name'])])
                 item.update(id=uid(),family_id=fid,purchase_date=str(date.today()),expire_date=None,note='常备食材补货，请补充保质期',minimum=0)
                 c.execute('INSERT INTO records VALUES(?,?,?)',('fridge',item['id'],json.dumps(item,ensure_ascii=False)))
                 entry['stocked']=True

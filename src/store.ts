@@ -90,20 +90,4 @@ export const useStore = defineStore("family", {
     },
   },
 });
-export function days(item: FridgeItem) {
-  return item.expire_date
-    ? Math.round(
-        (new Date(item.expire_date + "T00:00:00").getTime() -
-          new Date(new Date().toDateString()).getTime()) /
-          86400000,
-      )
-    : 999;
-}
-export function available(
-  stock: FridgeItem[],
-  ing: { name: string; unit: string },
-) {
-  return stock
-    .filter((x) => x.name === ing.name && x.unit === ing.unit && days(x) >= 0)
-    .reduce((s, x) => s + x.quantity, 0);
-}
+export {days, available} from './ingredients';

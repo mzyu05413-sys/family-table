@@ -3,8 +3,9 @@ const {chromium}=require('playwright');
   const browser=await chromium.launch({headless:true,channel:'chrome'});
   const page=await browser.newPage({viewport:{width:390,height:844}});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto('http://127.0.0.1:8092');
+  await page.goto(process.env.FAMILY_TEST_URL || 'http://127.0.0.1:8092');
   await page.getByText('开启本地体验 →',{exact:true}).click();
+  await page.locator('.loading-line').waitFor({state:'hidden'});
   await page.getByText('创建我的家庭',{exact:true}).click();
   await page.getByText('今晚吃这些怎么样？',{exact:true}).waitFor();
   await page.getByText('逗逗它 ⌄',{exact:true}).click();
@@ -39,6 +40,16 @@ const {chromium}=require('playwright');
   await page.locator('.loading-line').waitFor({state:'hidden'});
   await page.getByText('已购食材加入冰箱',{exact:true}).click();
   await page.locator('.loading-line').waitFor({state:'hidden'});
+  for(const row of await page.locator('.placement-row').all()) {
+    await row.getByText('选择分类',{exact:true}).click();
+    await page.locator('.uni-picker-toggle .uni-picker-action-confirm').click();
+    await row.getByText('选择存放位置',{exact:true}).click();
+    await page.locator('.uni-picker-toggle .uni-picker-action-confirm').click();
+  }
+  if(await page.getByText('确认位置并入库',{exact:true}).count()) {
+    await page.getByText('确认位置并入库',{exact:true}).click();
+    await page.locator('.modal-overlay').waitFor({state:'hidden'});
+  }
   await page.getByText('首页',{exact:true}).click();
   await page.getByText('今天家庭点菜',{exact:true}).first().click();
   await page.getByText(/采购与库存（可选）/).click();

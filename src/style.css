@@ -335,7 +335,7 @@ button:active,
   margin-bottom: 0;
 }
 .greeting {
-  margin: 10px 0 24px;
+  margin: 2px 0 20px;
   align-items: flex-start;
 }
 .eyebrow {
@@ -356,16 +356,15 @@ button:active,
   color: #eba342;
   margin-left: 6px;
 }
-.family-pill {
-  border: 1px solid #e7e9de;
-  background: #fffefa;
-  border-radius: 20px;
-  padding: 7px 10px;
-  font-size: 11px;
-  margin-top: 28px;
-  color: #596752;
-  max-width: 150px;
-}
+.home-topline { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px; }
+.home-topline .eyebrow { letter-spacing:1.5px; font-size:10px; }
+.family-pill { display:flex; align-items:center; gap:7px; border:1px solid #e2e8da; background:#fffef9; border-radius:16px; padding:5px 9px 5px 5px; min-height:42px; max-width:156px; color:#4d6548; font-size:12px; box-shadow:0 3px 10px #43533905; }
+.family-emblem { width:30px; height:30px; border-radius:11px; display:flex; align-items:center; justify-content:center; background:#eaf1e1; color:#52784e; }
+.family-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+.family-chevron { font-size:19px; line-height:1; color:#879580; }
+.greeting-caption { display:flex; align-items:center; flex-wrap:wrap; gap:5px 12px; margin-top:9px; font-size:13px; color:#7d7d70; }
+.pantry-caption { font-size:11px; color:#939583; }
+
 .hero-grid {
   display: grid;
   grid-template-columns: 1.14fr 1fr;
@@ -769,15 +768,16 @@ button:active,
   gap: 2px;
 }
 .nav-icon {
+  display:flex; align-items:center; justify-content:center; width:38px; height:28px; border-radius:11px;
   font-size: 25px;
   line-height: 1.05;
-  font-family: serif;
   font-weight: 400;
 }
 .nav-item.active {
   color: #2d9250;
   font-weight: 600;
 }
+.nav-item.active .nav-icon { background:#edf4e7; }
 .nav-dot {
   height: 3px;
   width: 3px;
@@ -899,6 +899,7 @@ button:active,
   color: #7a8a6d;
 }
 .description {
+  white-space: pre-line;
   display: block;
   font-size: 12px;
   line-height: 1.9;
@@ -1998,11 +1999,21 @@ button:active,
 .history-photos image { width: 60px; height: 60px; border-radius: 12px; }
 .meal-day-picker { display:flex; gap:10px; margin:18px 0 12px; }
 .meal-day-picker .day-option { flex:1; margin:0; padding:10px; line-height:1.6; border-radius:14px; font-size:13px; background:#f3eee5; color:#88735d; }
-.meal-day-picker .day-option.selected { background:#ead5b8; color:#57412b; font-weight:600; }
-.daily-meals { display:grid; gap:14px; margin-bottom:20px; }
-.daily-meal-card { border:1px solid #eedfc9; border-radius:22px; padding:18px; background:linear-gradient(120deg,#fff1d7,#fffdf7); }
+.meal-day-picker .day-option.selected { background:#eaf0e2; color:#4f6a46; font-weight:600; box-shadow:inset 0 0 0 1px #dbe4cf; }
+.daily-meals { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-bottom:18px; }
+.daily-meal-card { min-width:0; border:1px solid #eee2ce; border-radius:20px; padding:15px 12px; background:linear-gradient(135deg,#fff2da,#fffdf8); }
 .daily-meal-card.dinner { border-color:#e5dfed; background:linear-gradient(120deg,#f1edf7,#fffdf7); }
-.meal-slot-title { display:block; font-size:19px; font-weight:600; color:#65503b; margin-bottom:10px; }
+.meal-slot-heading { display:flex; align-items:center; gap:7px; margin-bottom:10px; }
+.meal-slot-icon { display:flex; color:#b28d47; }
+.daily-meal-card.dinner .meal-slot-icon { color:#8d79a9; --icon-surface:#f2eef8; }
+.meal-slot-title { display:block; font-size:16px; font-weight:600; color:#65503b; }
+.meal-empty > .muted { font-size:11px; color:#a4947d; }
+.meal-arrangement .row { flex-wrap:wrap; gap:6px; }
+.meal-arrangement .card-title { font-size:13px; }
+.meal-arrangement .pill { font-size:10px; padding:3px 7px; }
+.meal-arrangement .tiny { line-height:1.6; }
+.meal-empty .secondary { width:100%; padding:10px 6px; font-size:12px; background:#fffdf5b3; border-color:#e7dcc3; border-radius:12px; color:#92703b; }
+.daily-meal-card.dinner .meal-empty .secondary { border-color:#e1d9eb; background:#fffdfbb3; color:#837094; }
 .meal-arrangement + .meal-arrangement { border-top:1px dashed #d8cbb9; margin-top:12px; padding-top:12px; }
 .meal-progress,.meal-cta { display:block; font-size:12px; margin-top:10px; color:#86705a; }
 .meal-cta { color:#567455; font-weight:600; }
@@ -2014,3 +2025,26 @@ button:active,
 .interaction-pending { pointer-events:none; opacity:.5; }
 .greeting-weather { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:7px 0 5px; }
 .greeting-weather .greeting-title { margin:0; }
+
+/* Keep meal context readable beside the vote action on narrow phones. */
+.meal-vote-actions { flex-wrap: wrap; gap: 6px; }
+.meal-vote-actions .vote-count { white-space: normal; flex: 1 1 84px; line-height: 1.5; }
+.meal-vote-actions .vote-btn { flex-shrink: 0; }
+.placement-row { display: grid; gap: 8px; padding: 10px 0; }
+
+/* Home cards share a softer border, consistent icon weight and restrained text density. */
+.home-page .quick-grid { margin:22px 0; padding:14px 4px; border:1px solid #efe9dc; border-radius:20px; background:#fffdf8; }
+.home-page .quick-grid > view { min-width:0; }
+.home-page .quick-grid .tiny { text-align:center; line-height:1.5; max-width:76px; }
+.home-page .quick-icon { width:40px; height:40px; border-radius:13px; }
+.home-page .recommendation-reason { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; font-size:10px; line-height:1.65; margin-top:7px; color:#8d917d; }
+.home-page .recommend-grid .dish-card { box-shadow:0 3px 12px #56463204; }
+@media (max-width:350px) {
+  .home-topline { gap:6px; }
+  .home-topline .eyebrow { font-size:9px; letter-spacing:1px; }
+  .family-pill { max-width:145px; }
+  .daily-meal-card { padding:13px 10px; }
+  .greeting-weather { gap:7px; }
+}
+
+.discover-entry{display:flex;align-items:center;gap:13px;width:100%;margin:0 0 18px;padding:17px 16px;text-align:left;border:1px solid #e1e8d6;border-radius:20px;background:linear-gradient(110deg,#eff5e7,#fff4df);color:#577449;line-height:1.5;letter-spacing:0}.discover-entry::after{border:0}.discover-entry-icon{display:flex;align-items:center;justify-content:center;width:42px;height:42px;background:#fffaf0;border-radius:15px;font-size:30px}.discover-entry .card-title{font-size:17px}.discover-entry .tiny{font-size:12px;font-weight:400;margin-top:3px}

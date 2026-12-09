@@ -50,6 +50,9 @@ export interface FridgeItem extends Ingredient {
   note: string;
 }
 export interface Gathering {
+  servings?:number;
+  shopping_revision?:number;
+  menu_version?:number;
   responses?: Record<string, 'pending' | 'submitted' | 'skipped'>;
   chef_id?: string;
   menu_snapshot?: Dish[];
@@ -79,6 +82,10 @@ export interface Gathering {
   votes?: { gid: string; did: string; uid: string }[];
 }
 export interface ShoppingItem extends Ingredient {
+  purchased_quantity?:number;
+  needs_review?:boolean;
+  removed_from_menu?:boolean;
+  unit_warning?:string;
   id: string;
   required: number;
   available: number;
