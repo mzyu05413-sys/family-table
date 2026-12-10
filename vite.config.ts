@@ -13,6 +13,7 @@ try {
     encoding: "utf8",
   }).trim();
 } catch {}
+if (process.env.BUILD_COMMIT && process.env.BUILD_COMMIT !== "未知") commit = process.env.BUILD_COMMIT;
 const buildInfo = {
   version: "3.0.0",
   date: new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(

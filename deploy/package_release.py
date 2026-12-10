@@ -7,8 +7,9 @@ root=Path(__file__).resolve().parent.parent
 output=root/'release'/'family-table-web-v3.0.tar.gz'
 output.parent.mkdir(exist_ok=True)
 paths=list((root/'backend').glob('*.py'))+list((root/'backend').glob('*.json'))+list((root/'deploy').glob('*'))
-paths += [root/'Dockerfile',root/'compose.yaml',root/'.dockerignore',root/'dist'/'build'/'h5']
+paths += [root/'compose.yaml',root/'dist'/'build'/'h5']
 with tarfile.open(output,'w:gz',format=tarfile.USTAR_FORMAT) as tar:
+    tar.add(root/'deploy'/'Dockerfile.prebuilt',arcname='family-table-web/Dockerfile')
     for path in paths:
         if path.is_file() or path.is_dir():
             tar.add(path,arcname='family-table-web/'+str(path.relative_to(root)))

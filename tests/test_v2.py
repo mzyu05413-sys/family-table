@@ -9,7 +9,7 @@ def setup_meal():
     c.post('/api/families',headers=h,json={'name':'闭环家庭'})
     d=c.post('/api/dishes',headers=h,json={'name':'花生米','servings':2,'allergens':['花生'],'ingredients':[{'name':'花生','quantity':0.1,'unit':'kg'}]}).json()
     now=datetime.now()
-    p={'name':'明天晚餐','type':'daily','date':(now+timedelta(days=2)).strftime('%Y-%m-%d %H:%M'),'order_deadline':(now+timedelta(days=1)).strftime('%Y-%m-%d %H:%M'),'dish_ids':[d['id']],'servings':4}
+    p={'name':'明天晚餐','type':'daily','meal_type':'dinner','date':(now+timedelta(days=2)).strftime('%Y-%m-%d %H:%M'),'order_deadline':(now+timedelta(days=1)).strftime('%Y-%m-%d %H:%M'),'dish_ids':[d['id']],'servings':4}
     g=c.post('/api/gatherings',headers=h,json=p).json()
     return h,d,g,p
 

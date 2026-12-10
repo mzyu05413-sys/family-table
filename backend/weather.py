@@ -7,11 +7,12 @@ import threading
 from collections import OrderedDict
 
 import httpx
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 
 class Location(BaseModel):
+    city: str = Field(default="", max_length=60)
     latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
     longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
 
@@ -71,9 +72,22 @@ async def nearby_city(client, key):
 
 
 def register_weather(app, user):
+    @app.get('/api/weather/cities')
+    async def search_cities(q: str = Query(min_length=2, max_length=40), account=Depends(user)):
+        try:
+            async with httpx.AsyncClient(timeout=6) as client:
+                response = await client.get('https://geocoding-api.open-meteo.com/v1/search',
+                    params={'name':q.strip(), 'count':10, 'language':'zh', 'format':'json'})
+                response.raise_for_status()
+                return [dict(name=r['name'], region=' · '.join(filter(None,[r.get('country'),r.get('admin1'),r.get('admin2')])),
+                             latitude=r['latitude'], longitude=r['longitude'])
+                        for r in response.json().get('results',[]) if str(r.get('feature_code','')).startswith('PPL')][:6]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            raise HTTPException(503, '城市暂时没查到，请稍后重试')
+
     @app.post('/api/weather/current')
     async def current_weather(location: Location, account=Depends(user)):
-        key = (round(location.latitude, 2), round(location.longitude, 2))
+        key = (round(location.latitude, 2), round(location.longitude, 2), location.city)
         cached = cache.get(key)
         if cached and time.monotonic() - cached[0] < 600:
             cache.move_to_end(key)
@@ -87,7 +101,7 @@ def register_weather(app, user):
                         'latitude': key[0], 'longitude': key[1],
                         'current': 'temperature_2m,weather_code,is_day', 'timezone': 'auto',
                     }),
-                    nearby_city(client, key),
+                    asyncio.sleep(0, result=location.city) if location.city else nearby_city(client, key),
                 )
                 response.raise_for_status()
                 current = response.json()['current']
@@ -98,7 +112,7 @@ def register_weather(app, user):
                           'is_day': bool(current['is_day']), 'observed_at': str(current['time']),
                           'source': 'Open-Meteo'}
                 result['city'] = city
-                result['location_source'] = 'Photon / OpenStreetMap' if result['city'] else ''
+                result['location_source'] = '手动选择城市' if location.city else ('Photon / OpenStreetMap' if result['city'] else '')
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             raise HTTPException(503, '天气暂时没取到，稍后点一下重试')
         cache[key] = (time.monotonic(), result)

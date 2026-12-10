@@ -79,3 +79,31 @@ def test_city_failure_does_not_remove_weather_and_respects_rate_gate(monkeypatch
     assert weather.city_name({'features': [{'properties': {'city': '杭州市', 'state': '浙江省', 'name': '楼宇名称'}}]}) == '杭州市'
     assert weather.city_name({'features': [{'properties': {'name': '某商店', 'state': '浙江省'}}]}) == ''
     assert weather.city_name({'features': []}) == ''
+
+
+def test_manual_city_weather_does_not_require_reverse_lookup(monkeypatch):
+    clear_weather()
+    h,_=login('手选城市')
+    calls=[]
+    class Client:
+        def __init__(self,**kwargs):pass
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):pass
+        async def get(self,url,params,**kwargs):
+            calls.append(url)
+            if 'geocoding-api' in url:
+                return fake_response(url,{'results':[{'name':'杭州','country':'中国','admin1':'浙江','feature_code':'PPLA','latitude':30.29,'longitude':120.16},{'name':'机场','feature_code':'AIRP'}]})
+            assert 'reverse' not in url
+            return fake_response(url,{'current':{'temperature_2m':12,'weather_code':3,'is_day':1,'time':'2026-12-10T12:00'}})
+    monkeypatch.setattr(weather.httpx,'AsyncClient',Client)
+    assert c.get('/api/weather/cities?q=杭州').status_code==401
+    assert c.get('/api/weather/cities?q=a',headers=h).status_code==422
+    result=c.get('/api/weather/cities?q=杭州',headers=h).json()
+    assert len(result)==1 and result[0]['name']=='杭州'
+    r=c.post('/api/weather/current',headers=h,json={'latitude':30.29,'longitude':120.16,'city':'杭州'})
+    assert r.status_code==200 and r.json()['city']=='杭州'
+    assert r.json()['location_source']=='手动选择城市'
+    assert len(calls)==2
+    async def offline(self,*args,**kwargs):raise httpx.ConnectTimeout('offline')
+    monkeypatch.setattr(Client,'get',offline)
+    assert c.get('/api/weather/cities?q=杭州',headers=h).status_code==503

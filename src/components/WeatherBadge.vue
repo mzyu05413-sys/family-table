@@ -10,6 +10,30 @@ type Weather = {
   city?: string;
   location_source?: string;
 };
+type City = {name:string;region:string;latitude:number;longitude:number};
+const selectedCity = ref<City|null>(uni.getStorageSync('weather-selected-city') || null);
+let secureLocation = true;
+// #ifdef H5
+secureLocation = window.isSecureContext;
+// #endif
+function chooseCity(){
+  uni.showModal({title:'选择天气城市',editable:true,placeholderText:'输入城市名，如杭州或 Hangzhou',confirmText:'查找城市',success:async r=>{
+    if(!r.confirm)return;
+    const q=(r.content||'').trim();
+    if(q.length<2){uni.showToast({title:'请输入至少两个字',icon:'none'});return;}
+    loading.value=true;
+    try{
+      const cities=await api<City[]>('/weather/cities?q='+encodeURIComponent(q));
+      if(!cities.length){uni.showToast({title:'没找到城市，可以试试拼音',icon:'none'});return;}
+      uni.showActionSheet({itemList:cities.map(c=>`${c.name}（${c.region}）`),success:async choice=>{
+        selectedCity.value=cities[choice.tapIndex];
+        uni.setStorageSync('weather-selected-city',selectedCity.value);
+        await refresh();
+      }});
+    }catch(e){uni.showToast({title:(e as Error).message,icon:'none'});}
+    finally{loading.value=false;}
+  }});
+}
 const weather = ref<Weather | null>(null);
 const loading = ref(false);
 const error = ref("");
@@ -72,7 +96,7 @@ async function refresh(automatic = false) {
   loading.value = true;
   error.value = "";
   try {
-    const position = await locate();
+    const position = selectedCity.value ? {latitude:selectedCity.value.latitude,longitude:selectedCity.value.longitude,city:selectedCity.value.name} : await locate();
     weather.value = await api<Weather>("/weather/current", "POST", position);
     uni.setStorageSync("nearby-weather", {
       weather: weather.value,
@@ -92,22 +116,29 @@ async function refresh(automatic = false) {
 }
 function clickWeather() {
   if (!weather.value) {
-    refresh();
+    if(!secureLocation || error.value) chooseCity(); else refresh();
     return;
   }
   uni.showModal({
     title: weather.value.city
       ? `${weather.value.city} · 附近天气`
       : "当前位置附近天气",
-    content: `${description.value[1]} · ${weather.value.temperature}°C\n天气时间：${weather.value.observed_at.replace("T", " ")}\n天气：Open-Meteo（open-meteo.com）\n${weather.value.city ? "位置：Photon / © OpenStreetMap contributors\nopenstreetmap.org/copyright" : "暂未识别到城市，天气仍按定位位置提供。"}`,
-    confirmText: "刷新天气",
+    content: `${description.value[1]} · ${weather.value.temperature}°C\n天气时间：${weather.value.observed_at.replace("T", " ")}\n天气：Open-Meteo（open-meteo.com）\n${selectedCity.value ? "位置：手动选择城市（Open-Meteo / GeoNames），非实时定位。" : weather.value.city ? "位置：Photon / © OpenStreetMap contributors\nopenstreetmap.org/copyright" : "暂未识别到城市，天气仍按定位位置提供。"}`,
+    confirmText: selectedCity.value ? "天气设置" : "刷新天气",
     cancelText: "关闭",
     success: (r) => {
-      if (r.confirm) refresh();
+      if (r.confirm) {
+        if(!selectedCity.value) refresh();
+        else uni.showActionSheet({itemList:secureLocation ? ['刷新天气','切换城市','使用当前位置'] : ['刷新天气','切换城市'],success:choice=>{
+          if(choice.tapIndex===1)chooseCity();
+          else {if(choice.tapIndex===2){selectedCity.value=null;uni.removeStorageSync('weather-selected-city');}refresh();}
+        }});
+      }
     },
   });
 }
 onMounted(() => {
+  if(!secureLocation && !selectedCity.value) return;
   const saved = uni.getStorageSync("nearby-weather");
   if (
     saved?.weather &&
@@ -137,7 +168,7 @@ onMounted(() => {
         {{ weather.temperature }}°C</text
       ></template
     >
-    <text v-else>{{ error ? "天气未获取 · 重试" : "☁ 定位看天气" }}</text>
+    <text v-else>{{ error ? "天气未获取 · 重试" : !secureLocation ? "☁ 选城市看天气" : "☁ 定位看天气" }}</text>
   </button>
 </template>
 <style scoped>

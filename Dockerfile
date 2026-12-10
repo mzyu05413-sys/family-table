@@ -1,3 +1,14 @@
+FROM node:22-bookworm-slim AS web
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY src ./src
+COPY backend/ingredient_rules.json ./backend/ingredient_rules.json
+COPY index.html tsconfig.json vite.config.ts ./
+ARG BUILD_COMMIT=未知
+ENV BUILD_COMMIT=$BUILD_COMMIT
+RUN npm run build
+
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -10,7 +21,8 @@ RUN pip install --no-cache-dir -r /app/deploy/requirements.txt \
     && useradd --uid 10001 --create-home appuser \
     && mkdir /data && chown appuser:appuser /data
 COPY --chown=appuser:appuser backend/ /app/backend/
-COPY --chown=appuser:appuser dist/build/h5/ /app/dist/build/h5/
+COPY --from=web --chown=appuser:appuser /build/dist/build/h5/ /app/dist/build/h5/
+COPY --from=web --chown=appuser:appuser /build/backend/build-info.json /app/backend/build-info.json
 USER appuser
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

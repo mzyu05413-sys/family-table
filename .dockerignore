@@ -6,10 +6,12 @@
 .env.*
 .venv
 node_modules
-src
 tests
 .pytest_cache
 release
 *.tar.gz
-dist/build/mp-weixin
-dist/dev
+dist
+data
+uploads
+originals
+backend/build-info.json

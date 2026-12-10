@@ -138,3 +138,25 @@ tests/                业务与权限测试
 - 所有家庭成员都能把精选菜加入本家庭菜谱，之后可编辑、收藏和在餐次中点菜。访客无法导入；导入不自动创建餐次或投票。
 - 导入在 SQLite 事务内按家庭与来源菜谱／同名菜去重，重复点击、请求重试及两人同时导入都只保留一份；不覆盖已有同名菜，删除后可以重新加入。
 - 回归：`tests/test_discovery.py` 覆盖权限、家庭隔离、并发重试、删除后导入与保留原菜谱；`tests/browser-discovery.cjs` 覆盖食材搭配、搜索、做法、加入、刷新后持久化与手机布局。
+
+## 从 Git 更新 Docker（2026-12-10 修复）
+
+根目录 Dockerfile 现在使用 Node 构建前端，再将同一次构建的网页和版本信息放入 Python 镜像；服务器残留的 `dist` 不会再进入镜像。无需在宿主机安装 Node。预编译部署包使用 `deploy/Dockerfile.prebuilt`，打包时会自动改名为 Dockerfile。
+
+在原 Compose 项目目录、沿用原项目名和数据卷执行：
+
+```sh
+git pull --ff-only origin main
+docker compose build --build-arg BUILD_COMMIT="$(git rev-parse --short HEAD)" app
+docker compose up -d --no-deps app
+docker compose ps
+curl -f http://127.0.0.1:8080/api/health
+curl -f http://127.0.0.1:8080/api/version
+curl -f http://127.0.0.1:8080/build-info.json
+```
+
+最后两个版本信息应一致。仅重启旧容器不会升级代码。如果原目录来自压缩包、不是 Git 仓库，需要先核对当前 Compose 项目名和数据卷，再迁移构建目录；不要直接新建一个不同项目名的空数据卷。
+
+手机通过普通 HTTP 公网地址访问时，浏览器不允许自动定位，首页提供「选城市看天气」：输入城市，选择省份对应的结果后加载天气。城市选择保存在当前浏览器，可以在天气详情的「天气设置」中刷新或切换。自动当前位置仍需 HTTPS 和定位授权。城市查询由后端访问 Open-Meteo／GeoNames；网络失败会提示重试。
+
+本次验证：36 项 pytest、TypeScript 检查、H5 和微信构建通过；HTTP 手选城市、原定位天气、发现菜谱的浏览器回归通过。按 Docker 前端阶段的文件清单在无 `dist` 的临时目录构建成功，并核对前后端版本文件一致。本机 Docker daemon 未运行，完整容器构建及服务器上线验证尚未执行。
